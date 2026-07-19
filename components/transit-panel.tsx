@@ -1,6 +1,7 @@
 "use client";
 
-import { Bus, Footprints, LoaderCircle, TrainFront } from "lucide-react";
+import { Bus, ChevronUp, Footprints, LoaderCircle, TrainFront } from "lucide-react";
+import { useState } from "react";
 
 export type TransitLeg = {
   mode: "walking" | "metro" | "rer" | "bus" | "tram" | "train";
@@ -45,19 +46,33 @@ export function TransitPanel({
   loading: boolean;
   error: string | null;
 }) {
+  const [collapsed, setCollapsed] = useState(false);
   if (!journey && !loading && !error) return null;
 
   return (
-    <aside className="transit-panel" aria-live="polite" aria-label="Public transport route">
+    <aside className={`transit-panel ${collapsed ? "is-collapsed" : ""}`} aria-live="polite" aria-label="Public transport route">
       <header className="transit-panel-heading">
         <span>PUBLIC TRANSPORT</span>
-        {loading && <LoaderCircle className="spin" size={15} aria-label="Finding transit" />}
+        <span className="transit-panel-actions">
+          {loading && <LoaderCircle className="spin" size={15} aria-label="Finding transit" />}
+          <button
+            type="button"
+            className="transit-panel-collapse"
+            aria-label={collapsed ? "Show public transport route" : "Hide public transport route"}
+            aria-expanded={!collapsed}
+            aria-controls="transit-route-details"
+            onClick={() => setCollapsed((value) => !value)}
+          >
+            <ChevronUp className={collapsed ? "is-collapsed" : undefined} size={15} aria-hidden="true" />
+          </button>
+        </span>
       </header>
 
-      {error && <p className="transit-panel-error">{error}</p>}
+      <div id="transit-route-details" hidden={collapsed}>
+        {error && <p className="transit-panel-error">{error}</p>}
 
-      {journey && (
-        <>
+        {journey && (
+          <>
           <div className="transit-hero">
             <strong>{minutes(journey.durationSeconds)}</strong>
             <span>{journey.transfers === 0 ? "direct" : `${journey.transfers} transfer${journey.transfers === 1 ? "" : "s"}`} · arrive {journeyTime(journey.arrivalAt)}</span>
@@ -84,8 +99,9 @@ export function TransitPanel({
             ))}
           </ol>
           <p className="transit-panel-source">Live routing · Île-de-France Mobilités</p>
-        </>
-      )}
+          </>
+        )}
+      </div>
     </aside>
   );
 }
