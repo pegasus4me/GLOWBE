@@ -7,7 +7,6 @@ import {
   PromptInputActions,
   PromptInputTextarea,
 } from "@/components/ui/prompt-input";
-import { LiquidGlassShader } from "./liquid-glass-shader";
 
 export function CityPromptInput({
   value,
@@ -39,7 +38,6 @@ export function CityPromptInput({
       maxHeight={150}
       className="city-prompt-input"
     >
-      <LiquidGlassShader variant="prompt" />
       <PromptInputTextarea
         placeholder={placeholder}
         aria-label={agentMode ? "Ask City Mood" : "Preview a City Mood request"}

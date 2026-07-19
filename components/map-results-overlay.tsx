@@ -3,12 +3,13 @@
 import { useEffect, useRef, useState } from "react";
 import {
   CalendarDays,
+  ChevronDown,
   ExternalLink,
+  Navigation,
   LoaderCircle,
   MapPin,
 } from "lucide-react";
-import type { CityEvent, MoodResponse } from "@/lib/city-mood/types";
-import { LiquidGlassShader } from "./liquid-glass-shader";
+import type { CityEvent, CityRoute, MoodResponse } from "@/lib/city-mood/types";
 
 type DecisionVerdict = "great" | "good" | "caution" | "skip";
 
@@ -264,6 +265,10 @@ export function MapResultsOverlay({
   queryLabel,
   loading,
   selectedEvent,
+  route,
+  locating,
+  navigationError,
+  onGo,
   onEventSelect,
 }: {
   result: MoodResponse | null;
@@ -271,9 +276,14 @@ export function MapResultsOverlay({
   queryLabel: string;
   loading: boolean;
   selectedEvent: CityEvent | null;
+  route: CityRoute | null;
+  locating: boolean;
+  navigationError: string | null;
+  onGo: () => void;
   onEventSelect: (event: CityEvent) => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const [collapsed, setCollapsed] = useState(false);
   const events = result?.events ?? [];
   const visibleEvents = events.slice(0, 6);
   const eventsSource = result?.freshness.events ?? "Connecting to Paris Open Data";
@@ -309,7 +319,6 @@ export function MapResultsOverlay({
   return (
     <div className="map-results-ui">
       <section className="map-results-panel" aria-live="polite" aria-busy={loading}>
-        <LiquidGlassShader variant="panel" />
         <div ref={panelRef} className="map-results-scroll">
         <header className="map-results-heading">
           <div>
@@ -320,9 +329,22 @@ export function MapResultsOverlay({
             </span>
             <h2>{queryLabel}</h2>
           </div>
-          {loading && <LoaderCircle className="spin" size={17} aria-label="Loading events" />}
+          <div className="map-results-heading-actions">
+            {loading && <LoaderCircle className="spin" size={17} aria-label="Loading events" />}
+            <button
+              type="button"
+              className="map-results-collapse"
+              aria-label={collapsed ? "Expand event results" : "Collapse event results"}
+              aria-expanded={!collapsed}
+              aria-controls="map-results-details"
+              onClick={() => setCollapsed((current) => !current)}
+            >
+              <ChevronDown className={collapsed ? "is-collapsed" : undefined} size={16} aria-hidden="true" />
+            </button>
+          </div>
         </header>
 
+        <div id="map-results-details" hidden={collapsed}>
         <time className="map-results-date" dateTime={requestedAt}>
           <CalendarDays size={14} aria-hidden="true" />
           {formatRequestedAt(requestedAt)}
@@ -360,6 +382,27 @@ export function MapResultsOverlay({
                 )}
               </div>
             )}
+          </section>
+        )}
+
+        {selectedEvent && (
+          <section className="event-navigation" aria-label="Directions to selected event">
+            <button
+              type="button"
+              className="event-go-button"
+              onClick={onGo}
+              disabled={locating}
+            >
+              {locating ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <Navigation size={15} aria-hidden="true" />}
+              {locating ? "Finding your route…" : route ? "Refresh route" : "Go"}
+            </button>
+            {route && (
+              <p className="event-route-summary">
+                <strong>{route.mode === "walking" ? "Walk" : route.mode === "cycling" ? "Cycle" : "Drive"}</strong>
+                <span>{Math.round(route.durationSeconds / 60)} min · {(route.distanceMeters / 1000).toFixed(1)} km</span>
+              </p>
+            )}
+            {navigationError && <p className="event-route-error" role="alert">{navigationError}</p>}
           </section>
         )}
 
@@ -449,6 +492,7 @@ export function MapResultsOverlay({
         )}
 
         <div className="map-results-source">{eventsSource}</div>
+        </div>
         </div>
       </section>
 

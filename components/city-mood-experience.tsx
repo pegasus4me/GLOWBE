@@ -1,19 +1,22 @@
 "use client";
 
 import Image from "next/image";
+import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { CityMap } from "./city-map";
 import { MapResultsOverlay, PromptWeather } from "./map-results-overlay";
 import { CityTimeMachine } from "./city-time-machine";
 import { TriggerChatComposer } from "./trigger-chat-composer";
 import { CityPromptInput } from "./city-prompt-input";
 import {
   PARIS_BBOX,
+  type CityRoute,
   type CityEvent,
   type EventDecision,
   type MoodCell,
   type MoodQuery,
   type MoodResponse,
+  type TravelMode,
+  type UserLocation,
 } from "@/lib/city-mood/types";
 import {
   clampTimeMachineHour,
@@ -21,6 +24,14 @@ import {
   parisHour,
   projectMoodResponse,
 } from "@/lib/city-mood/time-machine";
+
+const loadCityMapModule = () => import("./city-map");
+const preloadCityMap = () => { void loadCityMapModule(); };
+
+const CityMap = dynamic(
+  () => loadCityMapModule().then((module) => module.CityMap),
+  { ssr: false },
+);
 
 type ExperiencePhase = "landing" | "unfolding" | "map";
 
@@ -73,6 +84,22 @@ function queryDate(value: number, dayOffset: number) {
     .toISOString();
 }
 
+function suggestedTravelMode(
+  routes: CityRoute[],
+  weather: MoodResponse["weather"],
+): CityRoute | null {
+  if (routes.length === 0) return null;
+  const walking = routes.find((route) => route.mode === "walking");
+  const cycling = routes.find((route) => route.mode === "cycling");
+  const driving = routes.find((route) => route.mode === "driving");
+  const wetOrWindy = (weather?.precipitationProbability ?? 0) >= 45
+    || (weather?.windSpeedKph ?? 0) >= 28;
+
+  if (walking && walking.distanceMeters <= 1_200) return walking;
+  if (!wetOrWindy && cycling && cycling.distanceMeters <= 8_000) return cycling;
+  return driving ?? cycling ?? walking ?? routes[0];
+}
+
 function LocalComposer({ onPrompt }: { onPrompt: (prompt: string) => Promise<void> }) {
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -114,6 +141,10 @@ export function CityMoodExperience({
   const [queryLabel, setQueryLabel] = useState("Paris events at this time");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [userLocation, setUserLocation] = useState<UserLocation | null>(null);
+  const [route, setRoute] = useState<CityRoute | null>(null);
+  const [locating, setLocating] = useState(false);
+  const [navigationError, setNavigationError] = useState<string | null>(null);
   const selectedEventIdRef = useRef<string | null>(null);
   const decisionCacheRef = useRef(new Map<string, EventDecision>());
   const decisionCacheResponseRef = useRef<string | null>(null);
@@ -121,6 +152,8 @@ export function CityMoodExperience({
   const handleEventSelect = useCallback((event: CityEvent | null) => {
     selectedEventIdRef.current = event?.id ?? null;
     setSelectedEvent(event);
+    setRoute(null);
+    setNavigationError(null);
   }, []);
 
   const query = useMemo<MoodQuery>(
@@ -130,10 +163,10 @@ export function CityMoodExperience({
       aliveWeight,
       peacefulWeight,
       eventKeywords,
-      origin: { latitude: 48.8572, longitude: 2.3524 },
+      origin: userLocation ?? { latitude: 48.8572, longitude: 2.3524 },
       limit: 3,
     }),
-    [aliveWeight, dayOffset, eventKeywords, peacefulWeight, time],
+    [aliveWeight, dayOffset, eventKeywords, peacefulWeight, time, userLocation],
   );
 
   useEffect(() => {
@@ -190,6 +223,80 @@ export function CityMoodExperience({
     setError(null);
     setQueryLabel(prompt);
   }, []);
+
+  const handleGo = useCallback(async () => {
+    if (!selectedEvent || locating) return;
+    if (!navigator.geolocation) {
+      setNavigationError("Location is not available in this browser.");
+      return;
+    }
+
+    setLocating(true);
+    setNavigationError(null);
+    try {
+      const position = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 12_000,
+          maximumAge: 60_000,
+        });
+      });
+      const origin = {
+        latitude: position.coords.latitude,
+        longitude: position.coords.longitude,
+      };
+      setUserLocation(origin);
+
+      const destination = {
+        latitude: selectedEvent.latitude,
+        longitude: selectedEvent.longitude,
+      };
+      const profiles: TravelMode[] = ["walking", "cycling", "driving"];
+      const routes = await Promise.all(profiles.map(async (mode): Promise<CityRoute | null> => {
+        const endpoint = new URL(`https://api.mapbox.com/directions/v5/mapbox/${mode}/${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}`);
+        endpoint.searchParams.set("access_token", mapboxToken);
+        endpoint.searchParams.set("geometries", "geojson");
+        endpoint.searchParams.set("overview", "full");
+        const response = await fetch(endpoint);
+        if (!response.ok) return null;
+        const payload = await response.json() as {
+          routes?: Array<{
+            distance?: number;
+            duration?: number;
+            geometry?: { coordinates?: unknown };
+          }>;
+        };
+        const match = payload.routes?.[0];
+        const coordinates = match?.geometry?.coordinates;
+        if (!match || !Array.isArray(coordinates)
+          || typeof match.distance !== "number" || typeof match.duration !== "number") return null;
+        const geometry = coordinates.filter((point): point is [number, number] =>
+          Array.isArray(point) && typeof point[0] === "number" && typeof point[1] === "number",
+        );
+        return geometry.length > 1 ? {
+          mode,
+          origin,
+          destination,
+          geometry,
+          distanceMeters: match.distance,
+          durationSeconds: match.duration,
+        } : null;
+      }));
+      const recommendation = suggestedTravelMode(
+        routes.filter((candidate): candidate is CityRoute => candidate !== null),
+        result?.weather,
+      );
+      if (!recommendation) throw new Error("No route found");
+      setRoute(recommendation);
+    } catch (routeError) {
+      const geolocationError = routeError as GeolocationPositionError;
+      setNavigationError(geolocationError.code === geolocationError.PERMISSION_DENIED
+        ? "Allow location access to create your route."
+        : "Unable to build a route right now. Try again in a moment.");
+    } finally {
+      setLocating(false);
+    }
+  }, [locating, mapboxToken, result, selectedEvent]);
 
   const handleLocalPrompt = useCallback(async (prompt: string) => {
     setError(null);
@@ -330,10 +437,17 @@ export function CityMoodExperience({
         <section className="landing-stage" aria-labelledby="explore-title">
           <div className="landing-copy">
             <span className="landing-eyebrow">Paris, in one question</span>
-            <h1 id="explore-title">Explore the city.</h1>
+            <h1 id="explore-title">Explore the city like a native.</h1>
             <p>Say what you want. Watch Paris unfold.</p>
           </div>
-          <div className="landing-prompt">{composer}</div>
+          <div
+            className="landing-prompt"
+            onFocusCapture={preloadCityMap}
+            onPointerEnter={preloadCityMap}
+            onTouchStart={preloadCityMap}
+          >
+            {composer}
+          </div>
           {error && <div className="landing-error" role="alert">{error}</div>}
           <footer className="landing-built-with" aria-label="Built with ClickHouse and Trigger.dev">
             <span>Built with</span>
@@ -392,9 +506,9 @@ export function CityMoodExperience({
           result={displayResult}
           selected={activeCell}
           selectedEvent={selectedEvent}
-          displayMode="3d"
+          route={route}
+          userLocation={userLocation}
           timelineHour={timelineHour}
-          onSelect={setSelected}
           onEventSelect={handleEventSelect}
         />
 
@@ -415,6 +529,10 @@ export function CityMoodExperience({
             queryLabel={queryLabel}
             loading={loading}
             selectedEvent={selectedEvent}
+            route={route}
+            locating={locating}
+            navigationError={navigationError}
+            onGo={handleGo}
             onEventSelect={handleEventSelect}
           />
         )}
