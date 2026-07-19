@@ -283,7 +283,9 @@ export function MapResultsOverlay({
   onEventSelect: (event: CityEvent) => void;
 }) {
   const panelRef = useRef<HTMLDivElement>(null);
+  const goTriggeredRef = useRef(false);
   const [collapsed, setCollapsed] = useState(false);
+  const [goProgress, setGoProgress] = useState(0);
   const events = result?.events ?? [];
   const visibleEvents = events.slice(0, 6);
   const eventsSource = result?.freshness.events ?? "Connecting to Paris Open Data";
@@ -315,6 +317,16 @@ export function MapResultsOverlay({
       behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
     });
   }, [selectedEvent?.id]);
+
+  useEffect(() => {
+    if (!locating) {
+      const timer = window.setTimeout(() => {
+        goTriggeredRef.current = false;
+        setGoProgress(0);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [locating]);
 
   return (
     <div className="map-results-ui">
@@ -387,15 +399,39 @@ export function MapResultsOverlay({
 
         {selectedEvent && (
           <section className="event-navigation" aria-label="Directions to selected event">
-            <button
-              type="button"
-              className="event-go-button"
-              onClick={onGo}
-              disabled={locating}
-            >
-              {locating ? <LoaderCircle className="spin" size={15} aria-hidden="true" /> : <Navigation size={15} aria-hidden="true" />}
-              {locating ? "Finding your route…" : route ? "Refresh route" : "Go"}
-            </button>
+            <label className={`event-go-slider ${locating ? "is-loading" : ""}`}>
+              <span className="event-go-slider-copy">
+                {locating ? "Finding your route…" : route ? "Slide to refresh route" : "Slide to go"}
+              </span>
+              <span
+                className="event-go-slider-icon"
+                style={{ left: `calc(${goProgress}% - ${Math.round(goProgress * 0.3)}px)` }}
+                aria-hidden="true"
+              >
+                {locating ? <LoaderCircle className="spin" size={15} /> : <Navigation size={15} />}
+              </span>
+              <input
+                type="range"
+                min="0"
+                max="100"
+                value={goProgress}
+                aria-label={route ? "Slide to refresh route" : "Slide to start route"}
+                disabled={locating}
+                style={{ background: `linear-gradient(90deg, rgba(43, 99, 148, 0.96) 0 ${goProgress}%, rgba(255, 255, 255, 0.22) ${goProgress}% 100%)` }}
+                onPointerDown={() => { goTriggeredRef.current = false; }}
+                onPointerUp={() => {
+                  if (!goTriggeredRef.current) setGoProgress(0);
+                }}
+                onChange={(event) => {
+                  const next = Number(event.target.value);
+                  setGoProgress(next);
+                  if (next >= 94 && !goTriggeredRef.current && !locating) {
+                    goTriggeredRef.current = true;
+                    onGo();
+                  }
+                }}
+              />
+            </label>
             {route && (
               <p className="event-route-summary">
                 <strong>{route.mode === "walking" ? "Walk" : route.mode === "cycling" ? "Cycle" : "Drive"}</strong>

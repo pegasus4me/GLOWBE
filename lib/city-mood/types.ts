@@ -43,6 +43,22 @@ export type CityEvent = {
   indoor?: boolean;
 };
 
+export type TravelMode = "walking" | "cycling" | "driving";
+
+export type UserLocation = {
+  latitude: number;
+  longitude: number;
+};
+
+export type CityRoute = {
+  mode: TravelMode;
+  origin: UserLocation;
+  destination: UserLocation;
+  geometry: [longitude: number, latitude: number][];
+  durationSeconds: number;
+  distanceMeters: number;
+};
+
 export type CityWeather = {
   at: string;
   temperatureC: number;

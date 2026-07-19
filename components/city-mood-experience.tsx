@@ -5,6 +5,7 @@ import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MapResultsOverlay, PromptWeather } from "./map-results-overlay";
 import { CityTimeMachine } from "./city-time-machine";
+import { TransitPanel, type TransitJourney } from "./transit-panel";
 import { TriggerChatComposer } from "./trigger-chat-composer";
 import { CityPromptInput } from "./city-prompt-input";
 import {
@@ -145,6 +146,9 @@ export function CityMoodExperience({
   const [route, setRoute] = useState<CityRoute | null>(null);
   const [locating, setLocating] = useState(false);
   const [navigationError, setNavigationError] = useState<string | null>(null);
+  const [transitJourney, setTransitJourney] = useState<TransitJourney | null>(null);
+  const [transitLoading, setTransitLoading] = useState(false);
+  const [transitError, setTransitError] = useState<string | null>(null);
   const selectedEventIdRef = useRef<string | null>(null);
   const decisionCacheRef = useRef(new Map<string, EventDecision>());
   const decisionCacheResponseRef = useRef<string | null>(null);
@@ -154,6 +158,8 @@ export function CityMoodExperience({
     setSelectedEvent(event);
     setRoute(null);
     setNavigationError(null);
+    setTransitJourney(null);
+    setTransitError(null);
   }, []);
 
   const query = useMemo<MoodQuery>(
@@ -347,6 +353,48 @@ export function CityMoodExperience({
   const currentResponseKey = result ? responseKey(result) : null;
 
   useEffect(() => {
+    if (!userLocation || !selectedEvent || phase !== "map") return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setTransitLoading(true);
+      setTransitError(null);
+      void fetch("/api/transit", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          from: userLocation,
+          to: { latitude: selectedEvent.latitude, longitude: selectedEvent.longitude },
+          at: timelineAt,
+        }),
+        signal: controller.signal,
+      })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Transit request failed");
+        return response.json() as Promise<{ journeys?: TransitJourney[] }>;
+      })
+      .then(({ journeys }) => {
+        const publicTransportOption = journeys?.find((journey) =>
+          journey.legs.some((leg) => leg.mode !== "walking"),
+        ) ?? null;
+        if (!publicTransportOption) throw new Error("No public transport route");
+        setTransitJourney(publicTransportOption);
+      })
+      .catch((transitRequestError) => {
+        if ((transitRequestError as Error).name !== "AbortError") {
+          setTransitError("No live transit route available for this trip.");
+        }
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setTransitLoading(false);
+      });
+    }, 0);
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [phase, selectedEvent, timelineAt, userLocation]);
+
+  useEffect(() => {
     if (!displayResult) return;
     const currentEventId = selectedEventIdRef.current;
     if (currentEventId && displayResult.events.some((event) => event.id === currentEventId)) return;
@@ -534,6 +582,14 @@ export function CityMoodExperience({
             navigationError={navigationError}
             onGo={handleGo}
             onEventSelect={handleEventSelect}
+          />
+        )}
+
+        {phase === "map" && (
+          <TransitPanel
+            journey={transitJourney}
+            loading={transitLoading}
+            error={transitError}
           />
         )}
 
