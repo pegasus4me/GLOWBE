@@ -1,0 +1,439 @@
+"use client";
+
+import Image from "next/image";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CityMap } from "./city-map";
+import { MapResultsOverlay, PromptWeather } from "./map-results-overlay";
+import { CityTimeMachine } from "./city-time-machine";
+import { TriggerChatComposer } from "./trigger-chat-composer";
+import { CityPromptInput } from "./city-prompt-input";
+import {
+  PARIS_BBOX,
+  type CityEvent,
+  type EventDecision,
+  type MoodCell,
+  type MoodQuery,
+  type MoodResponse,
+} from "@/lib/city-mood/types";
+import {
+  clampTimeMachineHour,
+  moveToParisHour,
+  parisHour,
+  projectMoodResponse,
+} from "@/lib/city-mood/time-machine";
+
+type ExperiencePhase = "landing" | "unfolding" | "map";
+
+function responseKey(response: Pick<MoodResponse, "generatedAt" | "requestedAt">) {
+  return `${response.requestedAt}:${response.generatedAt}`;
+}
+
+function isDecisionForEvent(value: unknown, eventId: string): value is EventDecision {
+  if (!value || typeof value !== "object") return false;
+  const decision = value as Partial<EventDecision>;
+  return decision.eventId === eventId
+    && (["great", "good", "caution", "skip"] as unknown[]).includes(decision.verdict)
+    && typeof decision.score === "number"
+    && Number.isFinite(decision.score)
+    && typeof decision.label === "string"
+    && typeof decision.summary === "string"
+    && Array.isArray(decision.reasons)
+    && decision.reasons.every((reason) => typeof reason === "string")
+    && typeof decision.indoorRecommended === "boolean"
+    && (decision.source === "ai" || decision.source === "rules");
+}
+
+function queryDate(value: number, dayOffset: number) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Paris",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const current = Object.fromEntries(parts.map((part) => [part.type, part.value]));
+  const calendarDay = new Date(Date.UTC(
+    Number(current.year),
+    Number(current.month) - 1,
+    Number(current.day) + dayOffset,
+    12,
+  ));
+  const targetYear = calendarDay.getUTCFullYear();
+  const targetMonth = calendarDay.getUTCMonth();
+  const targetDay = calendarDay.getUTCDate();
+  const utcGuess = new Date(Date.UTC(targetYear, targetMonth, targetDay, value, 0));
+  const offsetPart = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Europe/Paris",
+    timeZoneName: "longOffset",
+  }).formatToParts(utcGuess).find((part) => part.type === "timeZoneName")?.value ?? "GMT+00:00";
+  const match = offsetPart.match(/GMT([+-])(\d{2}):(\d{2})/);
+  const offsetMinutes = match
+    ? (match[1] === "+" ? 1 : -1) * (Number(match[2]) * 60 + Number(match[3]))
+    : 0;
+  return new Date(Date.UTC(targetYear, targetMonth, targetDay, value, 0) - offsetMinutes * 60_000)
+    .toISOString();
+}
+
+function LocalComposer({ onPrompt }: { onPrompt: (prompt: string) => Promise<void> }) {
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  return (
+    <CityPromptInput
+      value={input}
+      onValueChange={setInput}
+      busy={busy}
+      onSubmit={() => {
+        const prompt = input.trim();
+        if (!prompt || busy) return;
+        setBusy(true);
+        void onPrompt(prompt)
+          .then(() => setInput(""))
+          .finally(() => setBusy(false));
+      }}
+    />
+  );
+}
+
+export function CityMoodExperience({
+  mapboxToken,
+  triggerEnabled,
+}: {
+  mapboxToken: string;
+  triggerEnabled: boolean;
+}) {
+  const [aliveWeight, setAliveWeight] = useState(0.72);
+  const [peacefulWeight, setPeacefulWeight] = useState(0.82);
+  const [time, setTime] = useState(21);
+  const [timelineHour, setTimelineHour] = useState(21);
+  const [dayOffset, setDayOffset] = useState(0);
+  const [eventKeywords, setEventKeywords] = useState<string[]>([]);
+  const [phase, setPhase] = useState<ExperiencePhase>("landing");
+  const [result, setResult] = useState<MoodResponse | null>(null);
+  const [selected, setSelected] = useState<MoodCell | null>(null);
+  const [selectedEvent, setSelectedEvent] = useState<CityEvent | null>(null);
+  const [queryLabel, setQueryLabel] = useState("Paris events at this time");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const selectedEventIdRef = useRef<string | null>(null);
+  const decisionCacheRef = useRef(new Map<string, EventDecision>());
+  const decisionCacheResponseRef = useRef<string | null>(null);
+
+  const handleEventSelect = useCallback((event: CityEvent | null) => {
+    selectedEventIdRef.current = event?.id ?? null;
+    setSelectedEvent(event);
+  }, []);
+
+  const query = useMemo<MoodQuery>(
+    () => ({
+      at: queryDate(time, dayOffset),
+      bbox: [...PARIS_BBOX],
+      aliveWeight,
+      peacefulWeight,
+      eventKeywords,
+      origin: { latitude: 48.8572, longitude: 2.3524 },
+      limit: 3,
+    }),
+    [aliveWeight, dayOffset, eventKeywords, peacefulWeight, time],
+  );
+
+  useEffect(() => {
+    if (phase === "landing" || triggerEnabled) return;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const response = await fetch("/api/mood", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(query),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error("Mood query failed");
+        const next = (await response.json()) as MoodResponse;
+        setResult(next);
+        setTimelineHour(clampTimeMachineHour(parisHour(next.requestedAt)));
+        handleEventSelect(next.events[0] ?? null);
+        setSelected((current) =>
+          next.cells.find((cell) => cell.h3 === current?.h3) ?? next.recommendations[0] ?? null,
+        );
+      } catch (requestError) {
+        if ((requestError as Error).name !== "AbortError") {
+          setError("The city layer could not refresh.");
+        }
+      } finally {
+        if (!controller.signal.aborted) setLoading(false);
+      }
+    }, 160);
+
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [handleEventSelect, phase, query, triggerEnabled]);
+
+  useEffect(() => {
+    if (phase !== "unfolding") return;
+    const timer = window.setTimeout(() => setPhase("map"), 2200);
+    return () => window.clearTimeout(timer);
+  }, [phase]);
+
+  const handleAgentResult = useCallback((next: MoodResponse) => {
+    setResult(next);
+    setTimelineHour(clampTimeMachineHour(parisHour(next.requestedAt)));
+    setSelected(next.recommendations[0] ?? null);
+    handleEventSelect(next.events[0] ?? null);
+    setPhase((current) => current === "landing" ? "unfolding" : current);
+  }, [handleEventSelect]);
+
+  const handleAgentPrompt = useCallback((prompt: string) => {
+    setError(null);
+    setQueryLabel(prompt);
+  }, []);
+
+  const handleLocalPrompt = useCallback(async (prompt: string) => {
+    setError(null);
+
+    try {
+      const response = await fetch("/api/interpret", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          prompt,
+          current: { aliveWeight, peacefulWeight, hour: time, dayOffset },
+        }),
+      });
+      if (!response.ok) throw new Error("Prompt interpretation failed");
+      const next = (await response.json()) as {
+        aliveWeight: number;
+        peacefulWeight: number;
+        hour: number;
+        dayOffset: number;
+        eventKeywords: string[];
+        label: string;
+      };
+      setAliveWeight(next.aliveWeight);
+      setPeacefulWeight(next.peacefulWeight);
+      setTime(next.hour);
+      setTimelineHour(clampTimeMachineHour(next.hour));
+      setDayOffset(next.dayOffset);
+      setEventKeywords(next.eventKeywords);
+      setQueryLabel(next.label);
+      setPhase((current) => current === "landing" ? "unfolding" : current);
+    } catch {
+      setError("The AI prompt interpreter is temporarily unavailable.");
+    }
+  }, [aliveWeight, dayOffset, peacefulWeight, time]);
+
+  const timelineAt = result ? moveToParisHour(result.requestedAt, timelineHour) : query.at;
+  const displayResult = useMemo(
+    () => result
+      ? projectMoodResponse({
+          result,
+          at: timelineAt,
+          aliveWeight,
+          peacefulWeight,
+        })
+      : null,
+    [aliveWeight, peacefulWeight, result, timelineAt],
+  );
+  const currentResponseKey = result ? responseKey(result) : null;
+
+  useEffect(() => {
+    if (!displayResult) return;
+    const currentEventId = selectedEventIdRef.current;
+    if (currentEventId && displayResult.events.some((event) => event.id === currentEventId)) return;
+    handleEventSelect(displayResult.events[0] ?? null);
+  }, [displayResult, handleEventSelect]);
+
+  useEffect(() => {
+    if (!result || !selectedEvent || !currentResponseKey) return;
+
+    if (decisionCacheResponseRef.current !== currentResponseKey) {
+      decisionCacheRef.current.clear();
+      decisionCacheResponseRef.current = currentResponseKey;
+    }
+
+    const suppliedDecision = result.decision;
+    const suppliedEventId = suppliedDecision?.eventId ?? result.events[0]?.id;
+    if (suppliedDecision && suppliedEventId && !decisionCacheRef.current.has(suppliedEventId)) {
+      decisionCacheRef.current.set(suppliedEventId, {
+        ...suppliedDecision,
+        eventId: suppliedEventId,
+        eventTitle: suppliedDecision.eventTitle
+          ?? result.events.find((event) => event.id === suppliedEventId)?.title,
+      });
+    }
+
+    const eventId = selectedEvent.id;
+    const cachedDecision = decisionCacheRef.current.get(eventId);
+    if (cachedDecision) {
+      if (result.decision?.eventId !== eventId) {
+        setResult((current) => {
+          if (!current
+            || responseKey(current) !== currentResponseKey
+            || selectedEventIdRef.current !== eventId) return current;
+          return { ...current, decision: cachedDecision };
+        });
+      }
+      return;
+    }
+
+    if (!result.weather || !result.forecast?.length) return;
+
+    const controller = new AbortController();
+    const weather = result.weather;
+    const forecast = result.forecast;
+
+    void fetch("/api/decision", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ event: selectedEvent, weather, forecast }),
+      signal: controller.signal,
+    })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Event decision enrichment failed");
+        return response.json() as Promise<{ decision?: unknown }>;
+      })
+      .then(({ decision }) => {
+        if (!isDecisionForEvent(decision, eventId)) {
+          throw new Error("Invalid event decision response");
+        }
+        decisionCacheRef.current.set(eventId, decision);
+        setResult((current) => {
+          if (!current
+            || responseKey(current) !== currentResponseKey
+            || selectedEventIdRef.current !== eventId) return current;
+          return { ...current, decision };
+        });
+      })
+      .catch((requestError) => {
+        if ((requestError as Error).name !== "AbortError") {
+          console.warn("Event decision enrichment unavailable; keeping local rules", requestError);
+        }
+      });
+
+    return () => controller.abort();
+  }, [currentResponseKey, result, selectedEvent]);
+
+  const top = displayResult?.recommendations ?? [];
+  const activeCell = top.find((cell) => cell.h3 === selected?.h3) ?? top[0] ?? null;
+  const composer = triggerEnabled ? (
+    <TriggerChatComposer onPrompt={handleAgentPrompt} onResult={handleAgentResult} />
+  ) : (
+    <LocalComposer onPrompt={handleLocalPrompt} />
+  );
+
+  if (phase === "landing") {
+    return (
+      <main className="city-shell is-landing">
+        <section className="landing-stage" aria-labelledby="explore-title">
+          <div className="landing-copy">
+            <span className="landing-eyebrow">Paris, in one question</span>
+            <h1 id="explore-title">Explore the city.</h1>
+            <p>Say what you want. Watch Paris unfold.</p>
+          </div>
+          <div className="landing-prompt">{composer}</div>
+          {error && <div className="landing-error" role="alert">{error}</div>}
+          <footer className="landing-built-with" aria-label="Built with ClickHouse and Trigger.dev">
+            <span>Built with</span>
+            <a href="https://clickhouse.com" target="_blank" rel="noreferrer" title="ClickHouse">
+              <Image
+                src="/images/clickhouse-yellow-badge.svg"
+                alt="ClickHouse"
+                width={30}
+                height={30}
+              />
+            </a>
+            <span className="built-with-plus" aria-hidden="true">+</span>
+            <a href="https://trigger.dev" target="_blank" rel="noreferrer" title="Trigger.dev">
+              <svg
+                className="trigger-dev-mark"
+                width="29"
+                height="26"
+                viewBox="0 0 109 95"
+                fill="none"
+                xmlns="http://www.w3.org/2000/svg"
+                role="img"
+                aria-label="Trigger.dev"
+              >
+                <path
+                  fillRule="evenodd"
+                  clipRule="evenodd"
+                  d="M32.569 38.1914L54.5301 0.158447L108.956 94.4175H0.104248L22.0654 56.3834L37.6003 65.3517L31.1753 76.4795H77.885L54.5301 36.0332L48.1051 47.1609L32.569 38.1914Z"
+                  fill="url(#trigger-dev-gradient)"
+                />
+                <defs>
+                  <linearGradient
+                    id="trigger-dev-gradient"
+                    x1="88.2367"
+                    y1="94.4175"
+                    x2="87.2207"
+                    y2="27.8737"
+                    gradientUnits="userSpaceOnUse"
+                  >
+                    <stop stopColor="#41FF54" />
+                    <stop offset="1" stopColor="#E7FF52" />
+                  </linearGradient>
+                </defs>
+              </svg>
+            </a>
+          </footer>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <main className={`city-shell is-exploring phase-${phase}`}>
+      <section className={`map-stage ${phase === "unfolding" ? "is-unfolding" : ""}`} aria-label="City Mood map">
+        <CityMap
+          token={mapboxToken}
+          result={displayResult}
+          selected={activeCell}
+          selectedEvent={selectedEvent}
+          displayMode="3d"
+          timelineHour={timelineHour}
+          onSelect={setSelected}
+          onEventSelect={handleEventSelect}
+        />
+
+        {phase === "unfolding" && (
+          <div className="map-unfold-cinematic" aria-hidden="true">
+            <span className="map-fold map-fold-one" />
+            <span className="map-fold map-fold-two" />
+            <span className="map-fold map-fold-three" />
+            <span className="map-fold map-fold-four" />
+            <span className="unfold-caption">Opening Paris · matching events</span>
+          </div>
+        )}
+
+        {phase === "map" && (
+          <MapResultsOverlay
+            result={displayResult}
+            requestedAt={timelineAt}
+            queryLabel={queryLabel}
+            loading={loading}
+            selectedEvent={selectedEvent}
+            onEventSelect={handleEventSelect}
+          />
+        )}
+
+        <div className="prompt-dock">
+          {phase === "map" && (
+            <CityTimeMachine
+              hour={timelineHour}
+              eventCount={displayResult?.events.length ?? 0}
+              weather={displayResult?.weather}
+              onChange={setTimelineHour}
+            />
+          )}
+          {composer}
+          <PromptWeather result={displayResult} />
+        </div>
+
+        {error && <div className="error-toast" role="alert">{error}</div>}
+      </section>
+    </main>
+  );
+}
