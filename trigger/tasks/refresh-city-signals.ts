@@ -13,8 +13,14 @@ export const refreshCitySignals = schedules.task({
   ttl: "10m",
   maxDuration: 300,
   run: async ({ timestamp }) => {
-    const windowStart = timestamp.toISOString();
-    const windowEnd = new Date(timestamp.getTime() + 12 * 60 * 60 * 1000).toISOString();
+    // Scheduled runs receive a Date, while manual/API triggers can send an ISO string.
+    const scheduledAt = timestamp instanceof Date ? timestamp : new Date(String(timestamp));
+    if (Number.isNaN(scheduledAt.getTime())) {
+      throw new Error("refresh-city-signals requires a valid timestamp");
+    }
+
+    const windowStart = scheduledAt.toISOString();
+    const windowEnd = new Date(scheduledAt.getTime() + 12 * 60 * 60 * 1000).toISOString();
 
     const ingestion = await batch.triggerByTaskAndWait([
       { task: ingestEvents, payload: { windowStart, windowEnd } },
