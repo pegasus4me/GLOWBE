@@ -20,7 +20,7 @@ import {
   type UserLocation,
 } from "@/lib/city-mood/types";
 
-const USER_ORIGIN = { latitude: 48.8572, longitude: 2.3524 };
+const USER_ORIGIN = { latitude: 48.8820, longitude: 2.3374 };
 type MapSlotLayerProps = { slot?: "bottom" | "middle" | "top" };
 type EventPlaceBeacon = CityEvent & {
   eventCount: number;

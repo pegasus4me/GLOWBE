@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MapResultsOverlay, PromptWeather } from "./map-results-overlay";
 import { CityTimeMachine } from "./city-time-machine";
 import { TransitPanel, type TransitJourney } from "./transit-panel";
+import { LiveExplorers } from "./live-explorers";
 import { TriggerChatComposer } from "./trigger-chat-composer";
 import { CityPromptInput } from "./city-prompt-input";
 import {
@@ -35,6 +36,16 @@ const CityMap = dynamic(
 );
 
 type ExperiencePhase = "landing" | "unfolding" | "map";
+
+const PARIS_DEMO_ORIGIN: UserLocation = { latitude: 48.8820, longitude: 2.3374 };
+const ÎLE_DE_FRANCE_DEMO_BOUNDS = { west: 1.42, south: 48.1, east: 3.56, north: 49.25 };
+
+function isInÎleDeFrance(location: UserLocation) {
+  return location.longitude >= ÎLE_DE_FRANCE_DEMO_BOUNDS.west
+    && location.longitude <= ÎLE_DE_FRANCE_DEMO_BOUNDS.east
+    && location.latitude >= ÎLE_DE_FRANCE_DEMO_BOUNDS.south
+    && location.latitude <= ÎLE_DE_FRANCE_DEMO_BOUNDS.north;
+}
 
 function responseKey(response: Pick<MoodResponse, "generatedAt" | "requestedAt">) {
   return `${response.requestedAt}:${response.generatedAt}`;
@@ -124,9 +135,13 @@ function LocalComposer({ onPrompt }: { onPrompt: (prompt: string) => Promise<voi
 
 export function CityMoodExperience({
   mapboxToken,
+  supabaseUrl,
+  supabasePublishableKey,
   triggerEnabled,
 }: {
   mapboxToken: string;
+  supabaseUrl: string;
+  supabasePublishableKey: string;
   triggerEnabled: boolean;
 }) {
   const [aliveWeight, setAliveWeight] = useState(0.72);
@@ -146,6 +161,8 @@ export function CityMoodExperience({
   const [route, setRoute] = useState<CityRoute | null>(null);
   const [locating, setLocating] = useState(false);
   const [navigationError, setNavigationError] = useState<string | null>(null);
+  const [parisDemoMode, setParisDemoMode] = useState(false);
+  const [usingParisDemoLocation, setUsingParisDemoLocation] = useState(false);
   const [transitJourney, setTransitJourney] = useState<TransitJourney | null>(null);
   const [transitLoading, setTransitLoading] = useState(false);
   const [transitError, setTransitError] = useState<string | null>(null);
@@ -169,7 +186,7 @@ export function CityMoodExperience({
       aliveWeight,
       peacefulWeight,
       eventKeywords,
-      origin: userLocation ?? { latitude: 48.8572, longitude: 2.3524 },
+      origin: userLocation ?? PARIS_DEMO_ORIGIN,
       limit: 3,
     }),
     [aliveWeight, dayOffset, eventKeywords, peacefulWeight, time, userLocation],
@@ -232,25 +249,29 @@ export function CityMoodExperience({
 
   const handleGo = useCallback(async () => {
     if (!selectedEvent || locating) return;
-    if (!navigator.geolocation) {
-      setNavigationError("Location is not available in this browser.");
-      return;
-    }
 
     setLocating(true);
     setNavigationError(null);
     try {
-      const position = await new Promise<GeolocationPosition>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject, {
-          enableHighAccuracy: true,
-          timeout: 12_000,
-          maximumAge: 60_000,
-        });
-      });
-      const origin = {
+      const position = navigator.geolocation
+        ? await new Promise<GeolocationPosition | null>((resolve) => {
+          navigator.geolocation.getCurrentPosition(resolve, () => resolve(null), {
+            enableHighAccuracy: true,
+            timeout: 12_000,
+            maximumAge: 60_000,
+          });
+        })
+        : null;
+      const detectedLocation = position ? {
         latitude: position.coords.latitude,
         longitude: position.coords.longitude,
-      };
+      } : null;
+      if (!parisDemoMode && (!detectedLocation || !isInÎleDeFrance(detectedLocation))) {
+        setNavigationError("Paris routes need a Paris location. Enable Paris demo mode to test from anywhere.");
+        return;
+      }
+      const origin: UserLocation = parisDemoMode ? PARIS_DEMO_ORIGIN : detectedLocation!;
+      setUsingParisDemoLocation(parisDemoMode);
       setUserLocation(origin);
 
       const destination = {
@@ -302,7 +323,7 @@ export function CityMoodExperience({
     } finally {
       setLocating(false);
     }
-  }, [locating, mapboxToken, result, selectedEvent]);
+  }, [locating, mapboxToken, parisDemoMode, result, selectedEvent]);
 
   const handleLocalPrompt = useCallback(async (prompt: string) => {
     setError(null);
@@ -496,6 +517,22 @@ export function CityMoodExperience({
           >
             {composer}
           </div>
+          <label className="landing-demo-toggle">
+            <input
+              type="checkbox"
+              checked={parisDemoMode}
+              onChange={(event) => {
+                setParisDemoMode(event.target.checked);
+                setUserLocation(null);
+                setRoute(null);
+                setUsingParisDemoLocation(false);
+                setNavigationError(null);
+              }}
+            />
+            <span aria-hidden="true" />
+            <strong>Put me in Paris</strong>
+            <em>Demo mode</em>
+          </label>
           {error && <div className="landing-error" role="alert">{error}</div>}
           <footer className="landing-built-with" aria-label="Built with ClickHouse and Trigger.dev">
             <span>Built with</span>
@@ -560,6 +597,8 @@ export function CityMoodExperience({
           onEventSelect={handleEventSelect}
         />
 
+        <LiveExplorers url={supabaseUrl} publishableKey={supabasePublishableKey} />
+
         {phase === "unfolding" && (
           <div className="map-unfold-cinematic" aria-hidden="true">
             <span className="map-fold map-fold-one" />
@@ -578,6 +617,7 @@ export function CityMoodExperience({
             loading={loading}
             selectedEvent={selectedEvent}
             route={route}
+            usingParisDemoLocation={usingParisDemoLocation}
             locating={locating}
             navigationError={navigationError}
             onGo={handleGo}

@@ -164,16 +164,19 @@ function deriveDecision(hour: ForecastHour | null, event: CityEvent | null): Eve
   };
 }
 
-function forecastWindow(forecast: ForecastHour[], requestedAt: string) {
-  if (forecast.length <= 7) return forecast;
-  const target = Date.parse(requestedAt);
-  const nearest = forecast.reduce((best, hour, index) => (
-    Math.abs(Date.parse(hour.at) - target) < Math.abs(Date.parse(forecast[best].at) - target)
-      ? index
-      : best
-  ), 0);
-  const start = Math.max(0, Math.min(forecast.length - 7, nearest - 3));
-  return forecast.slice(start, start + 7);
+function forecastForSelectedDay(forecast: ForecastHour[], requestedAt: string) {
+  const requestedDay = parisHourKey(requestedAt).slice(0, 10);
+  const selectedDay = forecast.filter((hour) => parisHourKey(hour.at).slice(0, 10) === requestedDay);
+  return selectedDay.length > 0 ? selectedDay : forecast;
+}
+
+function formatForecastDay(at: string) {
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Europe/Paris",
+    weekday: "long",
+    day: "numeric",
+    month: "long",
+  }).format(new Date(at));
 }
 
 function formatForecastHour(at: string) {
@@ -266,6 +269,7 @@ export function MapResultsOverlay({
   loading,
   selectedEvent,
   route,
+  usingParisDemoLocation,
   locating,
   navigationError,
   onGo,
@@ -277,6 +281,7 @@ export function MapResultsOverlay({
   loading: boolean;
   selectedEvent: CityEvent | null;
   route: CityRoute | null;
+  usingParisDemoLocation: boolean;
   locating: boolean;
   navigationError: string | null;
   onGo: () => void;
@@ -293,7 +298,7 @@ export function MapResultsOverlay({
   const forecast: ForecastHour[] = responseForecast.length > 0
     ? responseForecast
     : result?.weather ? [result.weather] : [];
-  const visibleForecast = forecastWindow(forecast, requestedAt);
+  const visibleForecast = forecastForSelectedDay(forecast, requestedAt);
   const responseDecision = readDecision(result);
   const responseDecisionApplies = responseDecision
     && (!responseDecision.eventId || selectedEvent?.id === responseDecision.eventId);
@@ -435,7 +440,10 @@ export function MapResultsOverlay({
             {route && (
               <p className="event-route-summary">
                 <strong>{route.mode === "walking" ? "Walk" : route.mode === "cycling" ? "Cycle" : "Drive"}</strong>
-                <span>{Math.round(route.durationSeconds / 60)} min · {(route.distanceMeters / 1000).toFixed(1)} km</span>
+                <span>
+                  {Math.round(route.durationSeconds / 60)} min · {(route.distanceMeters / 1000).toFixed(1)} km
+                  {usingParisDemoLocation ? " · Paris demo start" : ""}
+                </span>
               </p>
             )}
             {navigationError && <p className="event-route-error" role="alert">{navigationError}</p>}
@@ -443,10 +451,10 @@ export function MapResultsOverlay({
         )}
 
         {visibleForecast.length > 0 && (
-          <section className="weather-timeline" aria-label="Hourly weather around the event time">
+          <section className="weather-timeline" aria-label="Hourly weather for the selected day">
             <header>
-              <strong>Weather window</strong>
-              <span>temperature · rain · wind</span>
+              <strong>{formatForecastDay(requestedAt)}</strong>
+              <span>all day · temperature · rain · wind</span>
             </header>
             <ol className="weather-hours">
               {visibleForecast.map((hour) => {

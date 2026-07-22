@@ -157,6 +157,56 @@ button { color: inherit; }
 
 .landing-prompt .city-prompt-input:focus-within { border: 0 !important; }
 
+.landing-demo-toggle {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: rgba(255, 255, 255, 0.88);
+  cursor: pointer;
+  font-size: 11px;
+  user-select: none;
+}
+
+.landing-demo-toggle input {
+  position: absolute;
+  opacity: 0;
+}
+
+.landing-demo-toggle > span {
+  width: 30px;
+  height: 18px;
+  position: relative;
+  flex: none;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  border-radius: 999px;
+  background: rgba(10, 22, 33, 0.34);
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.landing-demo-toggle > span::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 180ms ease;
+}
+
+.landing-demo-toggle input:checked + span {
+  border-color: rgba(228, 255, 118, 0.76);
+  background: rgba(87, 142, 78, 0.74);
+}
+
+.landing-demo-toggle input:checked + span::after { transform: translateX(12px); }
+.landing-demo-toggle input:focus-visible + span { outline: 2px solid #fff; outline-offset: 3px; }
+.landing-demo-toggle strong { font-weight: 600; }
+.landing-demo-toggle em { color: rgba(255, 255, 255, 0.56); font-size: 10px; font-style: normal; }
+
 .landing-error {
   position: relative;
   z-index: 3;
@@ -383,6 +433,30 @@ button { color: inherit; }
   inset: 0;
   pointer-events: none;
 }
+
+.live-explorers {
+  position: absolute;
+  z-index: 7;
+  top: 18px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  color: rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 999px;
+  background: rgba(22, 30, 37, 0.7);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 9px 24px rgba(18, 25, 31, 0.18);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  transform: translateX(-50%);
+  font-size: 10px;
+  pointer-events: none;
+}
+
+.live-explorers svg { color: #a4f5b1; }
+.live-explorers strong { font-family: var(--font-apple-display); font-weight: 500; }
 
 .map-weather-panel {
   color: rgba(20, 25, 30, 0.92);

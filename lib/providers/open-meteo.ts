@@ -161,12 +161,10 @@ function weatherAtIndex(
   };
 }
 
-function forecastWindowIndexes(requestedIndex: number, total: number) {
-  const desiredCount = 13;
-  let start = Math.max(0, requestedIndex - 6);
-  const end = Math.min(total, start + desiredCount);
-  start = Math.max(0, end - desiredCount);
-  return Array.from({ length: Math.max(0, end - start) }, (_, offset) => start + offset);
+function forecastDayIndexes(times: string[], requestedIndex: number) {
+  const selectedDay = times[requestedIndex]?.slice(0, 10);
+  if (!selectedDay) return [];
+  return times.flatMap((time, index) => time.startsWith(selectedDay) ? [index] : []);
 }
 
 export async function fetchParisWeatherForecast(
@@ -203,7 +201,7 @@ export async function fetchParisWeatherForecast(
   const requestedTimestamp = Number.isNaN(requestedAt.getTime()) ? Date.now() : requestedAt.getTime();
   const isoAtIndex = (forecastIndex: number) =>
     new Date(requestedTimestamp + (forecastIndex - index) * 60 * 60 * 1000).toISOString();
-  const forecast = forecastWindowIndexes(index, times.length).map((forecastIndex) =>
+  const forecast = forecastDayIndexes(times, index).map((forecastIndex) =>
     weatherAtIndex(payload, forecastIndex, isoAtIndex(forecastIndex)),
   );
   const weather = weatherAtIndex(payload, index, new Date(requestedTimestamp).toISOString());
