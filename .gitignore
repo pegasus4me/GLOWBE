@@ -7,3 +7,4 @@ npm-debug.log*
 *.tsbuildinfo
 .DS_Store
 work/
+.vercel

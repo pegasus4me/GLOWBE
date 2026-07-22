@@ -3,7 +3,7 @@
 import Image from "next/image";
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MapResultsOverlay, PromptWeather } from "./map-results-overlay";
+import { MapResultsOverlay } from "./map-results-overlay";
 import { CityTimeMachine } from "./city-time-machine";
 import { TransitPanel, type TransitJourney } from "./transit-panel";
 import { LiveExplorers } from "./live-explorers";
@@ -643,7 +643,6 @@ export function CityMoodExperience({
             />
           )}
           {composer}
-          <PromptWeather result={displayResult} />
         </div>
 
         {error && <div className="error-toast" role="alert">{error}</div>}

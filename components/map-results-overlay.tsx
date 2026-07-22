@@ -167,7 +167,11 @@ function deriveDecision(hour: ForecastHour | null, event: CityEvent | null): Eve
 function forecastForSelectedDay(forecast: ForecastHour[], requestedAt: string) {
   const requestedDay = parisHourKey(requestedAt).slice(0, 10);
   const selectedDay = forecast.filter((hour) => parisHourKey(hour.at).slice(0, 10) === requestedDay);
-  return selectedDay.length > 0 ? selectedDay : forecast;
+  const daytime = selectedDay.filter((hour) => {
+    const value = Number(formatForecastHour(hour.at));
+    return value >= 9 && value <= 23;
+  });
+  return daytime.length > 0 ? daytime : selectedDay.length > 0 ? selectedDay : forecast;
 }
 
 function formatForecastDay(at: string) {
@@ -185,6 +189,53 @@ function formatForecastHour(at: string) {
     hour: "2-digit",
     hourCycle: "h23",
   }).format(new Date(at));
+}
+
+function WeatherTrend({ hours, requestedAt }: { hours: ForecastHour[]; requestedAt: string }) {
+  const selectedIndex = Math.max(0, hours.findIndex((hour) => parisHourKey(hour.at) === parisHourKey(requestedAt)));
+  const temperatures = hours.map((hour) => hour.temperatureC);
+  const minTemperature = Math.floor(Math.min(...temperatures) - 1);
+  const maxTemperature = Math.ceil(Math.max(...temperatures) + 1);
+  const temperatureRange = Math.max(1, maxTemperature - minTemperature);
+  const x = (index: number) => 14 + (index / Math.max(1, hours.length - 1)) * 312;
+  const y = (temperature: number) => 72 - ((temperature - minTemperature) / temperatureRange) * 48;
+  const points = hours.map((hour, index) => `${x(index)},${y(hour.temperatureC)}`).join(" ");
+  const selected = hours[selectedIndex] ?? hours[0];
+  const selectedX = x(selectedIndex);
+
+  return (
+    <div className="weather-trend">
+      <div className="weather-trend-summary">
+        <strong>{formatForecastHour(selected.at)} · {Math.round(selected.temperatureC)}°</strong>
+        <span>{Math.round(selected.precipitationProbability)}% rain · {Math.round(selected.windSpeedKph)} km/h wind</span>
+      </div>
+      <svg viewBox="0 0 340 140" role="img" aria-label={`Temperature, rain, and wind forecast from 09:00 to 23:00. Selected time: ${formatForecastHour(selected.at)}.`}>
+        <title>Weather evolution for the selected day</title>
+        <desc>Temperature is a line. Rain probability is shown as bars. The selected event time is highlighted.</desc>
+        {[24, 48, 72].map((line) => <line className="weather-trend-grid" key={line} x1="14" x2="326" y1={line} y2={line} />)}
+        <rect className="weather-trend-target-band" x={selectedX - 10} y="12" width="20" height="93" rx="8" />
+        {hours.map((hour, index) => {
+          const rainHeight = Math.max(2, Math.min(22, hour.precipitationProbability * 0.22));
+          return <rect className="weather-trend-rain" key={hour.at} x={x(index) - 3} y={104 - rainHeight} width="6" height={rainHeight} rx="3" />;
+        })}
+        <polyline className="weather-trend-temperature" points={points} />
+        {hours.map((hour, index) => (
+          <circle
+            className={index === selectedIndex ? "weather-trend-point is-selected" : "weather-trend-point"}
+            key={`point-${hour.at}`}
+            cx={x(index)}
+            cy={y(hour.temperatureC)}
+            r={index === selectedIndex ? 4.5 : 2.5}
+          />
+        ))}
+        {hours.map((hour, index) => {
+          const showLabel = index === selectedIndex || index === 0 || index === hours.length - 1 || index % 3 === 0;
+          return showLabel ? <text className="weather-trend-label" key={`label-${hour.at}`} x={x(index)} y="129" textAnchor="middle">{formatForecastHour(hour.at)}</text> : null;
+        })}
+      </svg>
+      <div className="weather-trend-legend"><span><i className="is-temperature" />temperature</span><span><i className="is-rain" />rain probability</span></div>
+    </div>
+  );
 }
 
 function parisHourKey(at: string) {
@@ -404,13 +455,15 @@ export function MapResultsOverlay({
 
         {selectedEvent && (
           <section className="event-navigation" aria-label="Directions to selected event">
-            <label className={`event-go-slider ${locating ? "is-loading" : ""}`}>
+            <label className={`event-go-slider ${locating ? "is-loading" : ""} ${goProgress > 0 ? "is-engaged" : ""}`}>
               <span className="event-go-slider-copy">
-                {locating ? "Finding your route…" : route ? "Slide to refresh route" : "Slide to go"}
+                <strong>{locating ? "Finding your route…" : route ? "Refresh journey" : "Start your journey"}</strong>
+                <small>{locating ? "Matching your route" : "Slide to go"}</small>
               </span>
+              <span className="event-go-slider-destination" aria-hidden="true"><MapPin size={14} /></span>
               <span
                 className="event-go-slider-icon"
-                style={{ left: `calc(${goProgress}% - ${Math.round(goProgress * 0.3)}px)` }}
+                style={{ left: `calc(4px + ${goProgress}% - ${Math.round(goProgress * 0.42)}px)` }}
                 aria-hidden="true"
               >
                 {locating ? <LoaderCircle className="spin" size={15} /> : <Navigation size={15} />}
@@ -454,36 +507,9 @@ export function MapResultsOverlay({
           <section className="weather-timeline" aria-label="Hourly weather for the selected day">
             <header>
               <strong>{formatForecastDay(requestedAt)}</strong>
-              <span>all day · temperature · rain · wind</span>
+              <span>09:00–23:00 · temperature · rain · wind</span>
             </header>
-            <ol className="weather-hours">
-              {visibleForecast.map((hour) => {
-                const artKind = weatherArtKind(hour.weatherCode);
-                const rain = Math.max(0, Math.min(100, hour.precipitationProbability));
-                const selectedHour = parisHourKey(hour.at) === parisHourKey(requestedAt);
-                return (
-                  <li
-                    className={`weather-hour ${selectedHour ? "is-target" : ""}`}
-                    key={hour.at}
-                    aria-current={selectedHour ? "date" : undefined}
-                    aria-label={`${formatForecastHour(hour.at)}: ${Math.round(hour.temperatureC)} degrees, ${Math.round(rain)} percent rain, ${Math.round(hour.windSpeedKph)} kilometres per hour wind`}
-                  >
-                    <time dateTime={hour.at}>{formatForecastHour(hour.at)}</time>
-                    <span className={`weather-art is-${artKind}`} aria-hidden="true" />
-                    <strong>{Math.round(hour.temperatureC)}°</strong>
-                    <span className="weather-hour-rain">
-                      <span className="weather-rain-track" aria-hidden="true">
-                        <span style={{ width: `${rain}%` }} />
-                      </span>
-                      {Math.round(rain)}%
-                    </span>
-                    <span className="weather-hour-wind">
-                      {Math.round(hour.windSpeedKph)} km/h
-                    </span>
-                  </li>
-                );
-              })}
-            </ol>
+            <WeatherTrend hours={visibleForecast} requestedAt={requestedAt} />
           </section>
         )}
 
