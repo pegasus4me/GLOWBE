@@ -1,35 +1,109 @@
-# City Mood
+<p align="center">
+  <img src="./public/images/paris-pixel-art.png" alt="Pixel-art view of Paris used by Glowbe" width="100%" />
+</p>
 
-City Mood answers “Where in Paris feels alive but peaceful tonight?” with an explorable map. Mapbox provides the city and buildings; deck.gl renders ClickHouse H3 cells, 3D columns, events, paths and arcs. Trigger.dev runs the durable conversation and the source-refresh workflow.
+# Glowbe
 
-## What is implemented
+> One prompt turns Paris into an explorable decision surface for events, weather, and the route there.
 
-- Next.js 16 application with a responsive map-first interface.
-- Mapbox GL JS + interleaved deck.gl layer architecture.
-- Interactive alive, peaceful and time controls.
-- Flat mood, 3D column and flow display modes.
-- Ranked recommendations on a full-screen map.
-- Live “Que Faire à Paris ?” event points and Open-Meteo weather, with no API keys required.
-- ClickHouse query and insert repositories.
-- Initial ClickHouse schema migration.
-- Trigger.dev `chat.agent()` with a typed `findMoodZones` tool.
-- Trigger.dev scheduled refresh graph with separate Paris events, weather and neighbourhood tasks.
+Glowbe is a map-first chat agent built for the **ClickHouse × Trigger.dev “Beyond the Wall of Text” hackathon**. Ask for a plan in natural language—such as a music event in Paris around 3 PM—and Glowbe answers with an interactive 3D map, matching events, a weather-aware recommendation, and a public-transport journey.
 
-The detailed product and delivery plan is in [`outputs/README.md`](outputs/README.md).
+The map is the answer. Text is kept to short labels and verdicts.
 
-## Trigger.dev’s role
+## Demo flow
 
-Trigger.dev is used for work that must be durable, observable or recoverable:
+1. Describe the event, date, time, and atmosphere you want.
+2. Glowbe turns the request into structured filters and opens Paris with a folded-map cinematic.
+3. Matching events appear as interactive light beacons on a Mapbox 3D map.
+4. Selecting an event reveals its image, venue, and the selected day’s hourly weather evolution.
+5. The AI combines event and forecast facts into a compact “go / caution / skip” decision.
+6. Slide **Go** to calculate the route and reveal a live metro, RER, tram, bus, or walking journey.
 
-1. **Conversation** — `trigger/city-mood-agent.ts` runs each conversation as one durable `chat.agent()` session. It converts requests such as “quieter, after 10” into structured weights and calls the ClickHouse-backed `findMoodZones` tool.
-2. **Parallel ingestion** — `ingest-events`, `ingest-weather` and `ingest-neighbourhood` fetch independent provider snapshots with their own queues and retries.
-3. **Scheduling** — `refresh-city-signals` starts the three ingestion tasks every 15 minutes.
-4. **Recomputation** — after ingestion, `rebuild-mood-cells` updates the affected ClickHouse time cells.
-5. **Observability** — the Trigger.dev dashboard exposes the complete agent turn and refresh graph for the hackathon demo.
+For judges testing outside France, **Put me in Paris** starts the journey from Pigalle without falsifying the browser’s real location.
 
-Trigger.dev does **not** run every map gesture. Slider changes and time scrubbing call `/api/mood`, which queries ClickHouse directly.
+## Why ClickHouse and Trigger.dev are essential
+
+### Trigger.dev — orchestration and durable agent execution
+
+- `city-mood-agent` runs as a durable Trigger.dev `chat.agent()` session.
+- Its typed `findMoodZones` tool converts the conversation into a ClickHouse-backed map query.
+- `refresh-city-signals` runs every 15 minutes in staging and production.
+- The refresh task fans out `ingest-events`, `ingest-weather`, and `ingest-neighbourhood`, waits for them, then runs `rebuild-mood-cells`.
+- Queues, retries, run traces, schedules, and structured logs make the complete pipeline observable in the Trigger.dev dashboard.
+
+### ClickHouse — the analytical city layer
+
+- `raw_source_snapshots` preserves versioned API payloads for replay and inspection.
+- `ingest_runs` records source status, counts, and timing for every refresh.
+- `mood_cells_15m` stores map-ready H3/time-bucket scores for activity, peacefulness, weather suitability, and confidence.
+- The query layer filters by time and viewport, then ranks cells with a weighted harmonic score so a loud hotspot cannot win simply by overpowering a poor calm score.
+- Live weather suitability is applied to the ClickHouse ranking before the result reaches the map.
+
+H3 remains part of the analytical model, but Glowbe deliberately does not draw heavy hexagons over Paris. The visible response focuses on events, weather, buildings, and routes.
+
+> **Trigger.dev keeps the city intelligence fresh. ClickHouse makes it explorable.**
+
+## Production pipeline
+
+The production workflow is deployed and the declarative schedule is active:
+
+```text
+*/15 * * * * · Europe/Paris
+```
+
+The validated pipeline:
+
+```text
+refresh-city-signals
+├── ingest-events ──────────┐
+├── ingest-weather ─────────┼──> rebuild-mood-cells ──> ClickHouse
+└── ingest-neighbourhood ───┘
+```
+
+Paris events and Open-Meteo snapshots are currently ingested into ClickHouse. The neighbourhood task is intentionally non-blocking until a dedicated external neighbourhood provider is connected.
+
+## Data and services
+
+| Capability | Service |
+|---|---|
+| Paris events and event images | Ville de Paris Open Data — “Que Faire à Paris ?” |
+| Hourly forecast | Open-Meteo |
+| Natural-language interpretation and event decision | OpenAI |
+| Durable chat and background workflow | Trigger.dev |
+| Real-time analytical layer | ClickHouse Cloud |
+| 3D city and walking/cycling/driving routes | Mapbox |
+| Metro, RER, tram and bus journeys | Île-de-France Mobilités PRIM/Navitia |
+| Optional live explorer presence | Supabase Realtime |
+
+## Architecture
+
+```mermaid
+flowchart LR
+    User["Natural-language request"] --> Agent["Trigger.dev chat.agent()"]
+    Agent --> Tool["findMoodZones"]
+    Tool --> Query["Glowbe query layer"]
+    Query --> CH["ClickHouse"]
+    Paris["Paris Open Data"] --> Query
+    Weather["Open-Meteo"] --> Query
+    Query --> UI["Mapbox + deck.gl response"]
+    UI --> Decision["Weather-aware event decision"]
+    UI --> Transit["Mapbox + IDFM routing"]
+
+    Schedule["Trigger.dev · every 15 min"] --> EventsJob["ingest-events"]
+    Schedule --> WeatherJob["ingest-weather"]
+    Schedule --> NeighbourhoodJob["ingest-neighbourhood"]
+    EventsJob --> CH
+    WeatherJob --> CH
+    NeighbourhoodJob --> CH
+    EventsJob --> Rebuild["rebuild-mood-cells"]
+    WeatherJob --> Rebuild
+    NeighbourhoodJob --> Rebuild
+    Rebuild --> CH
+```
 
 ## Local setup
+
+Requirements: Node.js 20+, a Mapbox public token, ClickHouse Cloud credentials, a Trigger.dev project, and an OpenAI API key. An Île-de-France Mobilités key is required for public-transport journeys.
 
 ```bash
 npm install
@@ -39,63 +113,47 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
-The interface loads public Paris events and weather without credentials. Without a Mapbox token it shows the controls and an explicit map setup state.
-
-### Mapbox
-
-Set:
+### Environment variables
 
 ```bash
-NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN=your_public_token
-```
+# Browser-safe
+NEXT_PUBLIC_MAPBOX_ACCESS_TOKEN=
 
-Restrict the public token to the local and deployed site URLs.
+# Trigger.dev + AI
+TRIGGER_PROJECT_REF=
+TRIGGER_SECRET_KEY=
+OPENAI_API_KEY=
+OPENAI_MODEL=gpt-5.4-mini
 
-### ClickHouse
-
-Run [`db/migrations/001_initial.sql`](db/migrations/001_initial.sql), then configure:
-
-```bash
-CLICKHOUSE_HOST=https://your-service.clickhouse.cloud:8443
+# ClickHouse
+CLICKHOUSE_HOST=
 CLICKHOUSE_USER=default
 CLICKHOUSE_PASSWORD=
 CLICKHOUSE_DATABASE=city_mood
 CITY_MOOD_USE_CLICKHOUSE=1
+
+# Public transport
+IDFM_API_KEY=
+
+# Optional presence indicator
+NEXT_PUBLIC_SUPABASE_URL=
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
 ```
 
-Keep `CITY_MOOD_USE_CLICKHOUSE=0` until the migration exists in the selected database.
+Never commit `.env.local` or expose server-side credentials in screenshots.
 
-### Trigger.dev agent and tasks
+### ClickHouse schema
 
-Set the project and model credentials:
+Apply [`db/migrations/001_initial.sql`](./db/migrations/001_initial.sql) to create the `city_mood` database and its tables.
 
-```bash
-TRIGGER_PROJECT_REF=proj_your_project
-TRIGGER_SECRET_KEY=tr_dev_or_prod_key
-OPENAI_API_KEY=
-OPENAI_MODEL=gpt-5.4-mini
-```
-
-Then run:
+### Trigger.dev
 
 ```bash
 npm run trigger:dev
+npm run trigger:deploy
 ```
 
-The browser automatically uses the Trigger.dev chat transport when `TRIGGER_PROJECT_REF`, `TRIGGER_SECRET_KEY` and `OPENAI_API_KEY` are present. Otherwise it uses the server-side GPT prompt interpreter.
-
-## Public data adapters
-
-Events come from the Ville de Paris “Que Faire à Paris ?” dataset. Weather comes from Open-Meteo. Both typed adapters are enabled by default and can be pointed at compatible proxies if needed:
-
-```bash
-PARIS_EVENTS_API_URL=https://opendata.paris.fr/api/explore/v2.1/catalog/datasets/que-faire-a-paris-/records
-OPEN_METEO_API_URL=https://api.open-meteo.com/v1/forecast
-
-NEIGHBOURHOOD_API_URL=
-NEIGHBOURHOOD_API_AUTH_HEADER=
-NEIGHBOURHOOD_API_AUTH_VALUE=
-```
+The production schedule is declared in [`trigger/tasks/refresh-city-signals.ts`](./trigger/tasks/refresh-city-signals.ts).
 
 ## Commands
 
@@ -108,32 +166,10 @@ npm run trigger:dev
 npm run trigger:deploy
 ```
 
-## Architecture
+## Current boundaries
 
-```mermaid
-flowchart LR
-    User --> UI["Mapbox + deck.gl UI"]
-    UI -->|"chat turn"| Agent["Trigger.dev chat.agent()"]
-    Agent --> Tool["findMoodZones"]
-    Tool --> CH["ClickHouse"]
-    CH --> Tool
-    Tool --> UI
-
-    UI -->|"sliders / time"| API["/api/mood"]
-    API --> CH
-
-    ParisData["Paris Open Data"] --> IL["Trigger ingest-events"]
-    OpenMeteo["Open-Meteo"] --> IW["Trigger ingest-weather"]
-    Neighbourhood --> IN["Trigger ingest-neighbourhood"]
-    IL --> CH
-    IW --> CH
-    IN --> CH
-    IL --> Rebuild["Trigger rebuild-mood-cells"]
-    IW --> Rebuild
-    IN --> Rebuild
-    Rebuild --> CH
-```
-
-## Current limitation
-
-Neighbourhood calm priors remain presentation fixtures until a dedicated neighbourhood source is connected. Event locations and weather are live public data; the UI still describes activity as estimated rather than claiming live crowds.
+- Paris is the first supported city.
+- Event and weather data are live public sources; Glowbe never claims exact live crowd counts.
+- The current neighbourhood scores use transparent, hand-tuned Paris priors while the external neighbourhood adapter remains unconfigured.
+- Public-transport results depend on Île-de-France Mobilités availability and coverage.
+- When ClickHouse is unavailable locally, the application exposes an Open Data fallback so the interface remains testable; production runs with ClickHouse enabled.
